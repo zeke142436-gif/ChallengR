@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="sv"><head>
+<meta charset="utf-8"><title>CHALLENGR</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#09090f">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+#map{height:300px;border-radius:20px}
+select{font:inherit;color:inherit;background:#15151f;border-radius:14px;padding:14px}
+*{box-sizing:border-box}
+body{margin:0;background:#09090f;color:#f4f3fa;font:16px system-ui;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:420px;margin:auto;padding:20px;display:grid;gap:12px}
+h1{font-style:italic;font-weight:900;font-size:2.4rem;margin:12px 0}
+input,button,.c{font:inherit;color:inherit;width:100%;border-radius:14px;padding:16px;border:1px solid #282838;background:#15151f}
+button{background:#7c4dff;font-weight:700}
+button.g{background:#15151f}
+button:active{transform:scale(.97)}
+#msg{color:#2fc6ff;min-height:1.4em}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>CHALLENGR</h1><div id="msg" role="status"></div>
+<main id="auth" hidden style="padding:0">
+<input id="user" placeholder="Användarnamn (bara nytt konto)" autocapitalize="none">
+<input id="email" type="email" placeholder="E-post">
+<input id="pass" type="password" placeholder="Lösenord">
+<button id="login">Logga in</button><button class="g" id="signup">Skapa konto</button>
+</main>
+<main id="menu" hidden style="padding:0">
+<div class="c" id="me"></div>
+<button id="create">Create Party</button>
+<input id="code" placeholder="Partykod" autocapitalize="characters">
+<button id="join">Join Party</button>
+<button class="g" id="logout">Logga ut</button>
+</main>
+<main id="lobby" hidden style="padding:0">
+<div class="c" id="title"></div><div class="c" id="list"></div>
+<div id="map" hidden></div>
+<div id="actions" style="display:grid;gap:8px"></div>
+<div id="setup" style="display:grid;gap:12px">
+<select id="mins"><option value="10">10 minuter</option><option value="20" selected>20 minuter</option><option value="30">30 minuter</option></select>
+<select id="radius"><option value="150">Liten zon, 150 m</option><option value="300" selected>Mellan, 300 m</option><option value="500">Stor, 500 m</option></select>
+<label><input type="checkbox" id="safe" style="width:auto"> Området runt mig är fritt från trafik och privat mark</label>
+</div>
+<button id="ready">Jag är redo</button><button id="start">Starta match</button>
+<button class="g" id="leave">Lämna</button>
+</main>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const URL_ = 'https://gcedyjfqqtsglgttgsdo.supabase.co';
+const KEY = 'sb_publishable_sRyzEzT0HF49SKr6wSZJ1g_X4DFGGnh';
+
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t || '';
+if (!URL_.startsWith('https')) say('Fyll i Supabase URL och nyckel i index.html.');
+else start();
+
+function start() {
+  const sb = supabase.createClient(URL_, KEY);
+  let uid, amReady = false, party, list = [], pos = null, elapsed = 0, pings = [], map, layer;
+  navigator.geolocation.watchPosition(g => pos = g.coords, () => say('Tillåt platsåtkomst för att spela.'), { enableHighAccuracy: true });
+  const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  function button(text, fn) {
+    const b = document.createElement('button'); b.textContent = text; b.onclick = fn; return b;
+  }
+  function game() {
+    const p = party, on = p?.status === 'started';
+    $('map').hidden = !on;
+    if (!on) return $('actions').replaceChildren();
+    const me = list.find(m => m.user_id === uid);
+    const hunt = p.mins * 60, t = Math.max(0, elapsed - 120), step = Math.min(3, Math.floor(t / (hunt / 4)));
+    const r = p.radius * (1 - 0.2 * step);
+    let text = elapsed < 120 ? `Försprång ${clock(120 - elapsed)}` : `Tid kvar ${clock(Math.max(0, hunt - t))}`;
+    if (step < 3) text += `. Zonen krymper om ${clock(Math.max(0, hunt / 4 * (step + 1) - t))}`;
+    if (pos && L.latLng(p.lat, p.lng).distanceTo([pos.latitude, pos.longitude]) > r) text += '. DU ÄR UTANFÖR ZONEN!';
+    $('title').textContent = `Du är ${me?.role === 'hunter' ? 'Hunter' : 'Runner'}. ${text}`;
+    if (!map) {
+      map = L.map('map').setView([p.lat, p.lng], 16);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+    }
+    map.invalidateSize();
+    layer.clearLayers();
+    L.circle([p.lat, p.lng], { radius: r, color: '#7c4dff' }).addTo(layer);
+    if (pos) L.circleMarker([pos.latitude, pos.longitude], { color: '#2fc6ff' }).addTo(layer);
+    pings.forEach(g => L.circle([g.lat, g.lng], { radius: 70, color: '#ff4d6d' }).addTo(layer));
+  }
+  function actions() {
+    const me = list.find(m => m.user_id === uid);
+    if (party?.status !== 'started' || !me) return $('actions').replaceChildren();
+    const buttons = me.role === 'hunter'
+      ? list.filter(m => m.role === 'runner' && !m.caught).map(m => button(`Fånga ${m.profiles.username}`, () => run(sb.rpc('catch_runner', { target: m.user_id }))))
+      : me.catch_by && !me.caught ? [button('Bekräfta att du är fångad', () => run(sb.rpc('confirm_catch')))] : [];
+    $('actions').replaceChildren(...buttons);
+  }
+  async function tick() {
+    if (!party || party.status !== 'started') return;
+    const { data, error } = await sb.rpc('tick', { la: pos?.latitude ?? null, lo: pos?.longitude ?? null });
+    if (error) return say(error.message);
+    if (data) { elapsed = data.elapsed; pings = data.pings; game(); }
+  }
+  const show = id => ['auth','menu','lobby'].forEach(x => $(x).hidden = x !== id);
+
+  async function load() {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) return show('auth');
+    uid = session.user.id;
+    const [me, party, members] = await Promise.all([
+      sb.from('profiles').select().eq('id', uid).single(),
+      sb.from('parties').select().maybeSingle(),
+      sb.from('members').select('*, profiles(username)')]);
+    const err = me.error || party.error || members.error;
+    if (err) return say(err.message);
+    let level = 1;
+    while (level < 100 && me.data.xp >= 50 * level * (level + 1)) level++;
+    $('me').textContent = `${me.data.username}. Level ${level}, ${me.data.xp} XP. ${me.data.wins} vinster av ${me.data.played} matcher.`;
+    const p = party.data;
+    party = p; list = members.data;
+    if (!p) return show('menu');
+    show('lobby');
+    $('title').textContent = p.status === 'lobby' ? `Partykod: ${p.code}` : p.status === 'done' ? `${p.winner === 'hunter' ? 'Hunters' : 'Runners'} vinner!` : 'Matchen pågår';
+    $('list').replaceChildren(...members.data.map(m => {
+      const d = document.createElement('p');
+      const state = m.role ? m.role.toUpperCase() + (m.caught ? ' (fångad)' : '') : m.ready ? 'redo' : 'väntar';
+      d.textContent = `${m.profiles.username}${m.user_id === p.leader ? ' (ledare)' : ''}: ${state}`;
+      return d;
+    }));
+    amReady = members.data.find(m => m.user_id === uid)?.ready;
+    $('ready').textContent = amReady ? 'Inte redo' : 'Jag är redo';
+    $('ready').hidden = p.status !== 'lobby';
+    $('start').hidden = $('setup').hidden = p.status === 'started' || p.leader !== uid;
+    actions();
+    game();
+  }
+  async function run(job) {
+    say('');
+    const { error } = await job;
+    if (error) say(error.message);
+    load();
+  }
+  const creds = () => ({ email: $('email').value.trim(), password: $('pass').value });
+  $('login').onclick = () => run(sb.auth.signInWithPassword(creds()));
+  $('signup').onclick = () => {
+    const username = $('user').value.trim();
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) return say('Användarnamn: 3–20 tecken, a–z, siffror eller _.');
+    run(sb.auth.signUp({ ...creds(), options: { data: { username } } }));
+  };
+  $('logout').onclick = () => run(sb.auth.signOut());
+  $('create').onclick = () => run(sb.rpc('create_party'));
+  $('join').onclick = () => run(sb.rpc('join_party', { c: $('code').value }));
+  $('ready').onclick = () => run(sb.rpc('set_ready', { r: !amReady }));
+  $('start').onclick = () => {
+    if (!$('safe').checked) return say('Bekräfta först att området är säkert.');
+    if (!pos) return say('Väntar på GPS. Försök igen om en stund.');
+    run(sb.rpc('start_match', { m: +$('mins').value, r: +$('radius').value, la: pos.latitude, lo: pos.longitude }));
+  };
+  $('leave').onclick = () => run(sb.rpc('leave_party'));
+  sb.channel('lobby').on('postgres_changes', { event: '*', schema: 'public' }, load).subscribe();
+  setInterval(() => { if (!document.hidden && !$('lobby').hidden) { load(); tick(); } }, 5000);
+  load();
+}
+</script></body></html>
