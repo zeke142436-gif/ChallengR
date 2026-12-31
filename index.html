@@ -21,8 +21,7 @@ button:active{transform:scale(.97)}
 </style></head><body><main>
 <h1>CHALLENGR</h1><div id="msg" role="status"></div>
 <main id="auth" hidden style="padding:0">
-<input id="user" placeholder="Användarnamn (bara nytt konto)" autocapitalize="none">
-<input id="email" type="email" placeholder="E-post">
+<input id="user" placeholder="Användarnamn" autocapitalize="none" autocorrect="off" autocomplete="username">
 <input id="pass" type="password" placeholder="Lösenord">
 <button id="login">Logga in</button><button class="g" id="signup">Skapa konto</button>
 </main>
@@ -140,13 +139,24 @@ function start() {
     if (error) say(error.message);
     load();
   }
-  const creds = () => ({ email: $('email').value.trim(), password: $('pass').value });
-  $('login').onclick = () => run(sb.auth.signInWithPassword(creds()));
-  $('signup').onclick = () => {
-    const username = $('user').value.trim();
-    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) return say('Användarnamn: 3–20 tecken, a–z, siffror eller _.');
-    run(sb.auth.signUp({ ...creds(), options: { data: { username } } }));
-  };
+  async function enter(isNew) {
+    const username = $('user').value.trim(), password = $('pass').value;
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) return say('Användarnamn: 3–20 tecken, a–z, siffror eller _ (inte å, ä, ö).');
+    if (password.length < 6) return say('Lösenordet behöver minst 6 tecken.');
+    say('Vänta…');
+    const email = `${username.toLowerCase()}@zeke142436-gif.github.io`;
+    const { data, error } = isNew
+      ? await sb.auth.signUp({ email, password, options: { data: { username } } })
+      : await sb.auth.signInWithPassword({ email, password });
+    if (error) return say(/already/i.test(error.message) ? 'Namnet är upptaget.'
+      : /credentials/i.test(error.message) ? 'Fel användarnamn eller lösenord.'
+      : /rate limit|security purposes/i.test(error.message) ? 'För många försök. Vänta en stund.' : error.message);
+    if (!data.session) return say('Confirm email måste stängas av i Supabase.');
+    say('');
+    load();
+  }
+  $('login').onclick = () => enter(false);
+  $('signup').onclick = () => enter(true);
   $('logout').onclick = () => run(sb.auth.signOut());
   $('create').onclick = () => run(sb.rpc('create_party'));
   $('join').onclick = () => run(sb.rpc('join_party', { c: $('code').value }));
